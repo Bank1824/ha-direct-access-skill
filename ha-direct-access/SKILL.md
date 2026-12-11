@@ -636,9 +636,9 @@ client.exec_command('mosquitto_sub -h localhost -t "zigbee2mqtt/bridge/devices" 
 
 ---
 
-## Alarmo Sensor Config — NEVER edit `.storage/alarmo.storage` directly
+## Alarmo sensor config: use the API, not `.storage/alarmo.storage`
 
-**CRITICAL LESSON (2026-05-27):** Alarmo keeps its sensor/area/user/automation
+Alarmo keeps its sensor/area/user/automation
 config in an in-memory cache and writes it back to `.storage/alarmo.storage` on
 its own schedule. Editing that file directly — even with a `config_entries`
 reload afterward — does NOT stick: Alarmo overwrites your edits with its cached
