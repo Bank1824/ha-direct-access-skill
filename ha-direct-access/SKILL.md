@@ -48,12 +48,18 @@ python3 -c "
 import paramiko
 client = paramiko.SSHClient()
 client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-client.connect('{{HA_IP}}', port=22, username='root', key_filename='{{SSH_KEY_PATH}}')
-stdin, stdout, stderr = client.exec_command('YOUR COMMAND HERE')
+client.connect('{{HA_IP}}', port=22, username='root', key_filename='{{SSH_KEY_PATH}}',
+               timeout=10, banner_timeout=10, auth_timeout=10)
+stdin, stdout, stderr = client.exec_command('YOUR COMMAND HERE', timeout=30)
 print(stdout.read().decode())
 client.close()
 "
 ```
+
+Always pass the timeouts: without them an unreachable HA or a stuck SSH add-on
+hangs the session with no error. `exec_command(..., timeout=)` makes the
+`stdout.read()` that follows raise instead of blocking; use `timeout=180` for
+slow commands such as `ha core check`.
 
 ### Key files on HA
 
@@ -70,6 +76,8 @@ client.close()
 ## REST API Access
 
 Use `urllib.request` (stdlib, always available). Do NOT use `requests` — it may not be installed.
+Always pass `timeout=` to `urlopen` (15 s; 60 s for `check_config`) — without it a call to
+an HA that is restarting or unreachable waits forever.
 
 ### GET states
 
@@ -81,7 +89,7 @@ req = urllib.request.Request(
     'http://{{HA_IP}}:8123/api/states',
     headers={'Authorization': f'Bearer {TOKEN}'}
 )
-resp = urllib.request.urlopen(req)
+resp = urllib.request.urlopen(req, timeout=15)
 states = json.loads(resp.read())
 [print(s['entity_id'], s['state']) for s in states if 'keyword' in s['entity_id']]
 "
@@ -99,7 +107,7 @@ req = urllib.request.Request(
     headers={'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json'},
     method='POST'
 )
-resp = urllib.request.urlopen(req)
+resp = urllib.request.urlopen(req, timeout=15)
 print('Status:', resp.status)
 "
 ```
@@ -119,12 +127,23 @@ Always prefer targeted reloads over full HA restarts. Full restarts only require
 
 ### Reload all reloadable components
 
+A reload cancels in-flight automation and script runs, so it first stops if any
+alarm panel is arming, pending or triggered (an exit or entry countdown would be
+cut off part-way, with every reload still printing OK). Use the same check before
+a single targeted reload and before a restart.
+
 ```python
 python3 -c "
 import urllib.request, json
 TOKEN = '{{HA_TOKEN}}'
 BASE = 'http://{{HA_IP}}:8123/api/services'
 HEADERS = {'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json'}
+states = json.loads(urllib.request.urlopen(urllib.request.Request(
+    'http://{{HA_IP}}:8123/api/states', headers=HEADERS), timeout=15).read())
+busy = [s['entity_id'] for s in states if s['entity_id'].startswith('alarm_control_panel.')
+        and s['state'] in ('arming', 'pending', 'triggered')]
+if busy:
+    raise SystemExit(f'STOP: alarm busy {busy}; wait until it settles, then reload')
 services = [
     'automation/reload', 'script/reload', 'scene/reload', 'template/reload',
     'homekit/reload', 'input_boolean/reload', 'input_number/reload',
@@ -134,7 +153,7 @@ services = [
 for svc in services:
     req = urllib.request.Request(f'{BASE}/{svc}', data=b'{}', headers=HEADERS, method='POST')
     try:
-        resp = urllib.request.urlopen(req)
+        resp = urllib.request.urlopen(req, timeout=15)
         print(f'OK {svc}')
     except Exception as e:
         print(f'FAIL {svc}: {e}')
@@ -159,7 +178,7 @@ req = urllib.request.Request(
     headers={'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json'},
     method='POST'
 )
-resp = urllib.request.urlopen(req)
+resp = urllib.request.urlopen(req, timeout=60)
 result = json.loads(resp.read())
 print(result.get('result'), result.get('errors', 'none'))
 "
@@ -176,8 +195,9 @@ python3 -c "
 import paramiko
 client = paramiko.SSHClient()
 client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-client.connect('{{HA_IP}}', port=22, username='root', key_filename='{{SSH_KEY_PATH}}')
-stdin, stdout, stderr = client.exec_command('ha core check 2>&1')
+client.connect('{{HA_IP}}', port=22, username='root', key_filename='{{SSH_KEY_PATH}}',
+               timeout=10, banner_timeout=10, auth_timeout=10)
+stdin, stdout, stderr = client.exec_command('ha core check 2>&1', timeout=180)
 print('Core check:', stdout.read().decode().strip())
 client.close()
 "
@@ -299,7 +319,7 @@ req = urllib.request.Request(
     'http://{{HA_IP}}:8123/api/states',
     headers={'Authorization': f'Bearer {TOKEN}'}
 )
-states = json.loads(urllib.request.urlopen(req).read())
+states = json.loads(urllib.request.urlopen(req, timeout=15).read())
 [print(s['entity_id'], '->', s['state']) for s in states if s['entity_id'].startswith('fan.')]
 "
 ```
@@ -362,7 +382,9 @@ template:
               entity_id: fan.den_fan
             data:
               percentage: "{{ percentage }}"
-          - if: "{{ percentage | int(0) > 0 }}"
+          - if: >
+              {{ percentage | int(0) > 0 and percentage | int(0) !=
+                 states('input_number.den_fan_last_speed') | int(0) }}
             then:
               - service: input_number.set_value
                 target:
@@ -398,7 +420,9 @@ template:
               entity_id: fan.bedroom_fan
             data:
               percentage: "{{ percentage }}"
-          - if: "{{ percentage | int(0) > 0 }}"
+          - if: >
+              {{ percentage | int(0) > 0 and percentage | int(0) !=
+                 states('input_number.bedroom_fan_last_speed') | int(0) }}
             then:
               - service: input_number.set_value
                 target:
@@ -421,7 +445,7 @@ req = urllib.request.Request(
     'http://{{HA_IP}}:8123/api/states/fan.den_fan',
     headers={'Authorization': f'Bearer {TOKEN}'}
 )
-print(json.loads(urllib.request.urlopen(req).read())['attributes'].get('preset_modes'))
+print(json.loads(urllib.request.urlopen(req, timeout=15).read())['attributes'].get('preset_modes'))
 "
 ```
 
@@ -515,8 +539,8 @@ If tap still doesn't toggle, check that the template fan does **not** have `pres
 
 ### Read large files via SSH (use sed ranges, not cat)
 ```python
-client.exec_command('wc -l /homeassistant/automations.yaml')
-client.exec_command('sed -n "100,200p" /homeassistant/automations.yaml')
+client.exec_command('wc -l /homeassistant/automations.yaml', timeout=30)
+client.exec_command('sed -n "100,200p" /homeassistant/automations.yaml', timeout=30)
 ```
 
 ### Full HA restart (confirm with your household first — ~60s downtime)
@@ -524,13 +548,20 @@ client.exec_command('sed -n "100,200p" /homeassistant/automations.yaml')
 python3 -c "
 import urllib.request, json
 TOKEN = '{{HA_TOKEN}}'
+HEADERS = {'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json'}
+states = json.loads(urllib.request.urlopen(urllib.request.Request(
+    'http://{{HA_IP}}:8123/api/states', headers=HEADERS), timeout=15).read())
+busy = [s['entity_id'] for s in states if s['entity_id'].startswith('alarm_control_panel.')
+        and s['state'] in ('arming', 'pending', 'triggered')]
+if busy:
+    raise SystemExit(f'STOP: alarm busy {busy}; wait until it settles, then restart')
 req = urllib.request.Request(
     'http://{{HA_IP}}:8123/api/services/homeassistant/restart',
     data=b'{}',
-    headers={'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json'},
+    headers=HEADERS,
     method='POST'
 )
-print('Restart sent:', urllib.request.urlopen(req).status)
+print('Restart sent:', urllib.request.urlopen(req, timeout=15).status)
 "
 ```
 Apple Home / HomeKit clients stay responsive during the restart.
@@ -559,40 +590,95 @@ copy and push it with `scp`, then run `ha core check`. Avoid
 `ssh host 'cat > file' < local` for important files — a dropped connection
 truncates the target.
 
-**Method 1 — Append via SFTP (preferred for new automations/scripts)**
-Heredoc quoting breaks on YAML special characters. Always use SFTP:
+Never write a live YAML file in place: opening it with `'w'` or `'a'` changes
+it before the new content has fully arrived, so a dropped connection leaves it
+empty or half-written, and the next reload silently loses every automation in
+it. Every method below reads the file, changes it in memory, then hands the
+result to `safe_write`, which keeps a timestamped backup, writes a temp file
+beside the original, renames it into place (all or nothing), and runs
+`ha core check`, restoring the backup if the check fails. Nothing has been
+reloaded at that point, so a failed check never reaches the running config.
+
 ```python
-sftp = client.open_sftp()
-with sftp.open('/homeassistant/automations.yaml', 'a') as f:
-    f.write(yaml_block)
-sftp.close()
+import shlex, socket, time
+sftp = client.open_sftp()   # client from the standard paramiko pattern
+PATH = '/homeassistant/automations.yaml'
+
+def run(cmd, timeout=30):
+    _, out, err = client.exec_command(cmd, timeout=timeout)
+    text = out.read().decode() + err.read().decode()
+    return out.channel.recv_exit_status(), text
+
+def read_file(path):
+    with sftp.open(path, 'r') as f:
+        return f.read().decode()
+
+def safe_write(path, new_content):
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    p = shlex.quote(path)
+    tmp = shlex.quote(path + '.tmp')
+    bak = shlex.quote(f'{path}.bak-{stamp}')
+    code, msg = run(f'cp -p {p} {bak}')
+    if code:
+        raise SystemExit(f'Backup failed, nothing changed: {msg}')
+    with sftp.open(path + '.tmp', 'w') as f:
+        f.write(new_content)
+    code, msg = run(f'mv {tmp} {p}')
+    if code:
+        raise SystemExit(f'Rename failed, original untouched: {msg}')
+    try:
+        code, msg = run('ha core check 2>&1', timeout=300)
+    except socket.timeout:
+        code, msg = 1, 'no answer from ha core check within 300 s'
+    if code:
+        try:
+            rcode, rmsg = run(f'cp -p {bak} {tmp} && mv {tmp} {p}')
+        except Exception as e:
+            rcode, rmsg = 1, str(e)
+        if rcode:
+            raise SystemExit(f'CHECK FAILED AND RESTORE FAILED ({rmsg}). Copy {bak} over {p} by hand before any reload. Check said: {msg}')
+        raise SystemExit(f'ha core check failed, backup restored: {msg}')
+    print('Written and checked; backup at', bak)
+```
+Backups pile up as `*.bak-YYYYMMDD-HHMMSS` beside the file; HA ignores them.
+Delete old ones now and then. Run `ha core check` once before editing: if it
+already fails (a broken config, or `ha` can't reach the Supervisor from this
+SSH shell), `safe_write` would roll back every edit, so fix that first.
+The helper has no double quotes or `$`, so it is safe inside the
+`python3 -c "..."` wrapper; keep it that way when adapting it.
+
+**Method 1 — Append (preferred for new automations/scripts)**
+Heredoc quoting breaks on YAML special characters. Always go through SFTP:
+```python
+content = read_file(PATH)
+if not content.endswith('\n'):
+    content += '\n'
+safe_write(PATH, content + yaml_block)
 ```
 
 **Method 2 — Delete lines by number**
 ```python
 # Confirm line numbers first
-stdin, stdout, stderr = client.exec_command('grep -n "target" /homeassistant/automations.yaml')
-print(stdout.read().decode())
-# Delete the range
-client.exec_command('sed -i "START,ENDd" /homeassistant/automations.yaml')
+code, text = run('grep -n ' + shlex.quote('target') + ' ' + PATH)
+print(text)
+lines = read_file(PATH).split('\n')   # not splitlines(): it numbers lines differently from grep -n
+del lines[START - 1:END]   # 1-based, inclusive, as grep -n shows them
+safe_write(PATH, '\n'.join(lines))
 ```
 
-**Method 3 — String replace via SFTP (safest — handles quotes, slashes, ampersands)**
+**Method 3 — String replace (handles quotes, slashes, ampersands)**
 ```python
-sftp = client.open_sftp()
-with sftp.open('/homeassistant/automations.yaml', 'r') as f:
-    content = f.read().decode()
-content = content.replace('old_string', 'new_string', 1)
-with sftp.open('/homeassistant/automations.yaml', 'w') as f:
-    f.write(content)
-sftp.close()
+content = read_file(PATH)
+n = content.count('old_string')
+if n != 1:
+    raise SystemExit(f'Expected exactly 1 match, found {n}; nothing changed')
+safe_write(PATH, content.replace('old_string', 'new_string', 1))
 ```
-Always verify match count first: `grep -c "exact_string" /homeassistant/automations.yaml`
 
 ### HA log access
 ```python
-client.exec_command('tail -100 /homeassistant/home-assistant.log')
-client.exec_command('grep -i "keyword" /homeassistant/home-assistant.log | tail -50')
+client.exec_command('tail -100 /homeassistant/home-assistant.log', timeout=30)
+client.exec_command('grep -i "keyword" /homeassistant/home-assistant.log | tail -50', timeout=30)
 ```
 
 ### Automation trace (why did/didn't it fire?)
@@ -604,7 +690,7 @@ req = urllib.request.Request(
     'http://{{HA_IP}}:8123/api/trace/automation/AUTOMATION_ENTITY_ID',
     headers={'Authorization': f'Bearer {TOKEN}'}
 )
-traces = json.loads(urllib.request.urlopen(req).read())
+traces = json.loads(urllib.request.urlopen(req, timeout=15).read())
 if traces:
     t = traces[0]
     print('Last run:', t.get('timestamp'))
@@ -618,6 +704,13 @@ Replace AUTOMATION_ENTITY_ID with e.g. `automation.chime_front_door_open`.
 import urllib.request, json
 TOKEN = '{{HA_TOKEN}}'
 HEADERS = {'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json'}
+# Check the device is online first: a write to a dead node fails silently and
+# can hold up the commands queued behind it. Use any entity of the target device.
+ENTITY = 'light.den_fan_light_switch'
+state = json.loads(urllib.request.urlopen(urllib.request.Request(
+    'http://{{HA_IP}}:8123/api/states/' + ENTITY, headers=HEADERS), timeout=15).read())['state']
+if state == 'unavailable':
+    raise SystemExit(f'{ENTITY} is unavailable; not sending')
 req = urllib.request.Request(
     'http://{{HA_IP}}:8123/api/services/mqtt/publish',
     data=json.dumps({
@@ -626,12 +719,12 @@ req = urllib.request.Request(
     }).encode(),
     headers=HEADERS, method='POST'
 )
-urllib.request.urlopen(req)
+urllib.request.urlopen(req, timeout=15)
 ```
 
 ### Get Z2M friendly names
 ```python
-client.exec_command('mosquitto_sub -h localhost -t "zigbee2mqtt/bridge/devices" -C 1 | python3 -c "import json,sys; [print(d[\'friendly_name\']) for d in json.load(sys.stdin)]"')
+client.exec_command('mosquitto_sub -h localhost -t "zigbee2mqtt/bridge/devices" -C 1 | python3 -c "import json,sys; [print(d[\'friendly_name\']) for d in json.load(sys.stdin)]"', timeout=30)
 ```
 
 ---
@@ -659,7 +752,7 @@ HEADERS = {'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json
 def alarmo_sensor(payload):
     req = urllib.request.Request('http://{{HA_IP}}:8123/api/alarmo/sensors',
         data=json.dumps(payload).encode(), headers=HEADERS, method='POST')
-    return urllib.request.urlopen(req).status  # 200 = ok
+    return urllib.request.urlopen(req, timeout=15).status  # 200 = ok
 
 # Remove a sensor
 alarmo_sensor({'entity_id': 'binary_sensor.x', 'remove': True})

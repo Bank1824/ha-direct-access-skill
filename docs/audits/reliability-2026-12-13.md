@@ -4,6 +4,7 @@
 - Date: 2026-12-13
 - Stack: Python and shell recipes in a Claude skill (SKILL.md), plus a shell setup script and a Python packaging script. There are no live automations or scripts.
 - Skipped: tests (none), dependencies, build output, .gitignore patterns
+- Status: all 7 findings fixed on 2026-12-13, in the commit after this report. A reviewer pass on the fixes also made the edit recipes shell-safe and added handling for a check that times out or a restore that fails.
 - Note: most of the "code" here is recipes that Claude copies and runs against a live Home Assistant. A weakness in a recipe repeats every time someone uses it.
 
 ## Summary

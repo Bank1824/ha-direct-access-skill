@@ -31,7 +31,10 @@ skill_md = open(os.path.join(SKILL_DIR, "SKILL.md")).read()
 if "{{SKILL_PATH}}" in skill_md:
     print("WARNING: {{SKILL_PATH}} is not filled in - run ha-direct-access/configure.sh first.")
 
-with zipfile.ZipFile(OUTPUT, "w", zipfile.ZIP_DEFLATED) as zf:
+# Write to a temp name, then swap it in, so a failure never leaves a corrupt .skill
+tmp = OUTPUT + ".tmp"
+with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
     for path in keep:
         zf.write(path, os.path.relpath(path, ROOT))
+os.replace(tmp, OUTPUT)
 print("Packaged:", OUTPUT, [os.path.relpath(p, SKILL_DIR) for p in keep])
