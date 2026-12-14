@@ -44,6 +44,7 @@ cat ~/.ssh/ha_key.pub
 3. Network tab → enable port **22** → Save
 4. Start the add-on → enable **Start on boot**
 5. Test from your machine: `ssh -i ~/.ssh/ha_key root@YOUR_HA_IP 'echo ok'`
+   The first time, answer `yes` to the host-key prompt: that records HA's key in `~/.ssh/known_hosts`, and the skill only connects to a host whose key matches it.
 
 > ⚠️ **The add-on will not start if both Authorized Keys and Password are empty.** If you're moving from a password to a key, add and test the key first, then clear the password.
 
@@ -92,7 +93,10 @@ can't use key-based auth), and API token, then writes them into `.secrets/connec
 ### Option B — Edit manually
 
 ```bash
+mkdir -p ha-direct-access/.secrets
+chmod 700 ha-direct-access/.secrets
 cp ha-direct-access/.secrets.example/connection.md ha-direct-access/.secrets/connection.md
+chmod 600 ha-direct-access/.secrets/connection.md
 ```
 
 Then open `.secrets/connection.md` and fill in `{{HA_IP}}`, `{{SSH_KEY_PATH}}`
@@ -131,6 +135,10 @@ Claude will edit `SKILL.md` on your machine and regenerate the `.skill` file. Re
 ---
 
 ## Troubleshooting
+
+**`Server '...' not found in known_hosts` or `BadHostKeyException`**
+- The skill only connects to a host whose key is already in `~/.ssh/known_hosts`. Run `ssh -i ~/.ssh/ha_key root@YOUR_HA_IP 'echo ok'` and answer `yes` (after `ssh-keygen -R YOUR_HA_IP` if the add-on was reinstalled)
+- Use the same address in that test as the Host in `.secrets/connection.md` (an IP and a hostname are separate entries)
 
 **SSH connection refused**
 - Confirm the SSH add-on is running in HA. If its state is **error**, it usually means both Authorized Keys and Password are empty — add your public key and start it again

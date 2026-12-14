@@ -47,7 +47,7 @@ Use **key-based auth** (see SETUP.md). With an `~/.ssh/config` alias
 python3 -c "
 import paramiko
 client = paramiko.SSHClient()
-client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+client.load_system_host_keys()   # trust only the key recorded in ~/.ssh/known_hosts
 client.connect('{{HA_IP}}', port=22, username='root', key_filename='{{SSH_KEY_PATH}}',
                timeout=10, banner_timeout=10, auth_timeout=10)
 stdin, stdout, stderr = client.exec_command('YOUR COMMAND HERE', timeout=30)
@@ -55,6 +55,12 @@ print(stdout.read().decode())
 client.close()
 "
 ```
+
+The host key must already be in `~/.ssh/known_hosts` (SETUP.md's `ssh ... 'echo ok'`
+test records it). paramiko then refuses any other key, so a machine pretending to
+be HA can't collect your commands. If HA's SSH add-on is reinstalled or restored,
+its key changes and the connection is refused: run `ssh-keygen -R YOUR_HA_IP`,
+then the SETUP.md test again, and only accept the new key if you just did that.
 
 Always pass the timeouts: without them an unreachable HA or a stuck SSH add-on
 hangs the session with no error. `exec_command(..., timeout=)` makes the
@@ -194,7 +200,7 @@ The repairs API is WebSocket-only — use HA CLI over SSH instead:
 python3 -c "
 import paramiko
 client = paramiko.SSHClient()
-client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+client.load_system_host_keys()   # trust only the key recorded in ~/.ssh/known_hosts
 client.connect('{{HA_IP}}', port=22, username='root', key_filename='{{SSH_KEY_PATH}}',
                timeout=10, banner_timeout=10, auth_timeout=10)
 stdin, stdout, stderr = client.exec_command('ha core check 2>&1', timeout=180)
@@ -644,6 +650,11 @@ Backups pile up as `*.bak-YYYYMMDD-HHMMSS` beside the file; HA ignores them.
 Delete old ones now and then. Run `ha core check` once before editing: if it
 already fails (a broken config, or `ha` can't reach the Supervisor from this
 SSH shell), `safe_write` would roll back every edit, so fix that first.
+`ha core check` exits 0 only when the check result is ok, and 1 for an invalid
+config *and* for an API error such as a 401, so read its output to tell them
+apart. A 401 in a non-interactive SSH command means the shell has no
+`SUPERVISOR_TOKEN`: current Terminal & SSH add-ons pass it to every SSH
+session, older ones only to login shells, so update the add-on.
 The helper has no double quotes or `$`, so it is safe inside the
 `python3 -c "..."` wrapper; keep it that way when adapting it.
 
@@ -961,31 +972,16 @@ This skill lives at `{{SKILL_PATH}}/SKILL.md`.
 
 At the **end of any HA work session**, update this file with new patterns and gotchas
 discovered during the session — **never** real hosts, tokens or passwords (those stay in
-`.secrets/connection.md`). Then repackage. The script skips `.secrets/`,
-`.secrets.example/` and `.bak` files, and refuses to package if a token-shaped string
+`.secrets/connection.md`). Then repackage with the repo's script, which skips `.secrets/`,
+`.secrets.example/` and `.bak` files and refuses to package if a token-shaped string
 appears anywhere:
 
-```python
-python3 -c "
-import zipfile, os, sys
-skill_dir = '{{SKILL_PATH}}'
-output = os.path.join(os.path.dirname(skill_dir), 'ha-direct-access.skill')
-keep = []
-for root, dirs, files in os.walk(skill_dir):
-    dirs[:] = [d for d in dirs if d not in ('.secrets', '.secrets.example', '.git')]
-    for f in files:
-        if '.bak' in f or f == '.DS_Store':
-            continue
-        p = os.path.join(root, f)
-        if 'eyJhbGci' + 'OiJ' in open(p, errors='ignore').read():
-            sys.exit('ABORT: token-looking string in ' + p)
-        keep.append(p)
-with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as zf:
-    for p in keep:
-        zf.write(p, os.path.relpath(p, os.path.dirname(skill_dir)))
-print('Packaged:', output)
-"
+```bash
+python3 '{{SKILL_PATH}}/../package.py'
 ```
+
+It writes `ha-direct-access.skill` next to this folder. Claude Code installs (in
+`~/.claude/skills/`) don't need packaging.
 
 At the **start of any HA work session**, read this file first:
 ```python

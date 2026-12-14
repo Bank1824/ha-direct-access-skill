@@ -9,7 +9,7 @@ import os
 import sys
 import zipfile
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.realpath(__file__))
 SKILL_DIR = os.path.join(ROOT, "ha-direct-access")
 OUTPUT = os.path.join(ROOT, "ha-direct-access.skill")
 SKIP_DIRS = {".secrets", ".secrets.example", ".git"}
